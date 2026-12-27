@@ -992,6 +992,31 @@ class Guard:
                 reason=reason,
             )
             return
+        if bool(node.get("proxyPool")):
+            # Request-rotating pools contain multiple physical exits behind one
+            # logical node. Neither a scheduled probe nor an audit can identify
+            # which exit should be quarantined, and a retry may sample another.
+            # Keep the node schedulable and surface the anomaly for operators.
+            state.update({
+                "observe_only": True,
+                "observe_only_reason": "request_rotating_proxy_pool",
+                "last_reason": reason,
+            })
+            self._bump_statistic("actions", "suppressed")
+            append_state_event(
+                self.state,
+                "proxy_pool_quarantine_suppressed",
+                node_id=node_id,
+                node_name=node.get("name"),
+                reason=reason,
+            )
+            log_event(
+                "proxy_pool_quarantine_suppressed",
+                node_id=node_id,
+                node_name=node.get("name"),
+                reason=reason,
+            )
+            return
         if not self._can_quarantine(nodes, node_id):
             self._bump_statistic("actions", "suppressed")
             log_event("quarantine_suppressed", node_id=node_id, node_name=node.get("name"), reason=reason, minimum_healthy=self.config.min_healthy_nodes)
@@ -1506,6 +1531,35 @@ class Guard:
         )
         if self._is_lease_scoped(node):
             self._quarantine_lease(node, audit_value, reason, now)
+        elif bool(node.get("proxyPool")):
+            # A request-rotating proxy pool hides multiple physical exits behind
+            # one logical node. The audit does not identify which upstream exit
+            # produced this response, and a follow-up probe may use another exit.
+            # Treat passive anomalies as observe-only rather than disabling the
+            # whole pool from evidence that cannot be attributed to one lease.
+            state.update({
+                "observe_only": True,
+                "observe_only_reason": "request_rotating_proxy_pool",
+                "last_reason": reason,
+            })
+            self._bump_statistic("actions", "suppressed")
+            append_state_event(
+                self.state,
+                "proxy_pool_quarantine_suppressed",
+                node_id=node_id,
+                node_name=node.get("name"),
+                reason=reason,
+                classification=classification,
+            )
+            log_event(
+                "proxy_pool_quarantine_suppressed",
+                request_id=audit_value.get("requestId"),
+                node_id=node_id,
+                node_name=node.get("name"),
+                classification=classification,
+                reason=reason,
+                output_tps=round(speed, 3),
+            )
         else:
             log_event(
                 "passive_immediate_quarantine",

@@ -464,6 +464,40 @@ class GuardTests(unittest.TestCase):
             self.assertEqual(guard.state["statistics"]["actions"]["quarantined"], 1)
             self.assertEqual(guard.state["statistics"]["actions"]["restored"], 1)
 
+    def test_active_proxy_pool_hard_signal_is_observe_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cfg = config(state_file=Path(directory) / "state.json", lock_file=Path(directory) / "lock", node_ids=("1",))
+            nodes = self.nodes()
+            nodes[0]["proxyPool"] = True
+            bad = {"expectedMatched": True, "outputTokens": 100, "reasoningTokens": 40, "outputTokensPerSecond": 1200}
+            api = FakeApi(nodes, [bad])
+            guard = quality_guard.Guard(cfg, api)
+            guard.run_cycle()
+            self.assertEqual(api.enabled_calls, [])
+            state = guard.state["nodes"]["1"]
+            self.assertFalse(state["disabled_by_guard"])
+            self.assertTrue(state["observe_only"])
+            self.assertEqual(state["observe_only_reason"], "request_rotating_proxy_pool")
+
+    def test_active_proxy_pool_probe_errors_do_not_disable_pool(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cfg = config(
+                state_file=Path(directory) / "state.json",
+                lock_file=Path(directory) / "lock",
+                node_ids=("1",),
+                consecutive_errors=1,
+            )
+            nodes = self.nodes()
+            nodes[0]["proxyPool"] = True
+            api = FakeApi(nodes, [RuntimeError("probe failed")])
+            guard = quality_guard.Guard(cfg, api)
+            guard.run_cycle()
+            self.assertEqual(api.enabled_calls, [])
+            state = guard.state["nodes"]["1"]
+            self.assertFalse(state["disabled_by_guard"])
+            self.assertTrue(state["observe_only"])
+            self.assertEqual(state["observe_only_reason"], "request_rotating_proxy_pool")
+
     def test_auto_discovery_publishes_resolved_node_ids_for_status_consumers(self):
         with tempfile.TemporaryDirectory() as directory:
             cfg = config(state_file=Path(directory) / "state.json", lock_file=Path(directory) / "lock", mode="passive")
@@ -1028,6 +1062,25 @@ class GuardTests(unittest.TestCase):
             self.assertEqual(api.quality_calls, [])
             self.assertEqual(api.enabled_calls, [("2", False)])
             self.assertTrue(guard.state["nodes"]["2"]["disabled_by_guard"])
+
+    def test_passive_proxy_pool_anomaly_is_observe_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cfg = config(state_file=Path(directory) / "state.json", lock_file=Path(directory) / "lock", mode="passive")
+            nodes = self.nodes()
+            nodes[1]["proxyPool"] = True
+            api = FakeApi(nodes, [], [
+                {"items": [], "hasMore": False, "nextCursor": ""},
+                {"items": [self.audit("user", "2", 1200)], "hasMore": False, "nextCursor": ""},
+            ])
+            guard = quality_guard.Guard(cfg, api)
+            guard.run_passive_cycle()
+            guard.run_passive_cycle()
+            self.assertEqual(api.enabled_calls, [])
+            state = guard.state["nodes"]["2"]
+            self.assertFalse(state["disabled_by_guard"])
+            self.assertTrue(state["observe_only"])
+            self.assertEqual(state["observe_only_reason"], "request_rotating_proxy_pool")
+            self.assertEqual(guard.state["statistics"]["actions"]["suppressed"], 1)
 
     def test_passive_soft_signal_holds_until_quarantine_window(self):
         with tempfile.TemporaryDirectory() as directory:
